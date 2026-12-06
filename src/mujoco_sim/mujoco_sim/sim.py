@@ -1,16 +1,7 @@
-import os
-import sys
 import time
 
 import mujoco
 import numpy as np
-from ament_index_python.packages import get_package_share_directory
-
-# helpers/ is installed as data files, not as part of the prairie_control package
-sys.path.append(os.path.join(get_package_share_directory("prairie_control"), "helpers"))
-from stabilizer import Stabilizer
-
-from prairie_control.gz_standing import STANDING_COM
 
 
 class MujocoSim:
@@ -20,7 +11,6 @@ class MujocoSim:
         self.reset_to_pose(home_pose)
         self.kP = kP
         self.kD = kD
-        self.stabilizer = Stabilizer()
 
         self.viewer = None
         if not headless:
@@ -33,19 +23,18 @@ class MujocoSim:
         self.data.qvel[:] = 0
         mujoco.mj_forward(self.model, self.data)
     
-    def step_sim(self, tp: np.ndarray, target_vel: np.ndarray):
-        self.stabilizer.update_simulation(self.data.qpos[7:], self.data.qvel[6:])
-        ff_torque = self.stabilizer.calculate_joint_torques(STANDING_COM)
-        target_pos = tp
+    def step_sim(self, target_pos: np.ndarray, target_vel: np.ndarray, target_effort: np.ndarray):
+        """PD toward the targets plus the commanded effort as feedforward, like Gazebo's
+        JointTrajectoryController (force = position PID + velocity PID + effort)"""
         cur_pos = self.data.qpos[7:]
         cur_vel = self.data.qvel[6:]
-        torques = (target_pos - cur_pos) * self.kP + (target_vel - cur_vel) * self.kD + ff_torque
-        self.data.ctrl[:] = ff_torque
+        torques = (target_pos - cur_pos) * self.kP + (target_vel - cur_vel) * self.kD + target_effort
+        self.data.ctrl[:] = torques
         mujoco.mj_step(self.model, self.data)
 
     def get_quat(self) -> np.ndarray:
         """x, y, z, w"""
-        return np.concat([self.data.qpos[4:7], self.data.qpos[3]])
+        return np.concatenate([self.data.qpos[4:7], self.data.qpos[3:4]])
     def get_joint_pos(self) -> np.ndarray:
         return self.data.qpos[7:]
     def get_joint_vel(self) -> np.ndarray:

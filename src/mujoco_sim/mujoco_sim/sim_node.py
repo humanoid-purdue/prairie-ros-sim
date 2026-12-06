@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 
 import numpy as np
 import rclpy
@@ -11,7 +13,6 @@ from prairie_control.control_modes import (
     JOINT_LIST_COMPLETE,
 )
 from rclpy.node import Node
-from rclpy.time import Time
 from trajectory_msgs.msg import JointTrajectory
 
 from gz_sim_interfaces.msg import StateObservationReduced
@@ -19,6 +20,8 @@ from mujoco_sim.sim import MujocoSim
 
 SCENE = os.path.join(get_package_share_directory("prairie_control"), "urdf", "nemo5.xml")
 VIEWER_TIMESTEP = 1. / 60.
+OBS_TIMESTEP = 1. / 100.
+MAX_LAG = 0.1  # seconds behind wall clock before the physics loop gives up catching up
 
 
 class SimNode(Node):
@@ -28,8 +31,10 @@ class SimNode(Node):
         super().__init__("mujoco_sim_node")
 
         self.joint_len = len(JOINT_LIST_COMPLETE)
-        self.target_pos = np.zeros(self.joint_len)
+        # hold the home pose until the first trajectory arrives, so PD doesn't pull joints to zero
+        self.target_pos = np.array(HOME_POSE, dtype=float)
         self.target_vel = np.zeros(self.joint_len)
+        self.target_effort = np.zeros(self.joint_len)
         self.kP = np.array(DEFAULT_REAL_KP)
         self.kD = np.array(DEFAULT_REAL_KD)
         self.headless = False
@@ -45,34 +50,73 @@ class SimNode(Node):
 
         self.obs_publisher = self.create_publisher(StateObservationReduced, "mj_state_observation", 10)
 
-        self.create_timer(self.mujoco_sim.model.opt.timestep, self._apply_physics)
+        # guards mujoco_sim.data and the targets: the physics thread writes them, ROS callbacks read them
+        self.lock = threading.Lock()
+        self.running = True
+        self.physics_thread = threading.Thread(target=self._physics_loop, daemon=True)
+        self.physics_thread.start()
+
+        self.create_timer(OBS_TIMESTEP, self._publish_obs)
         if not self.headless:
-            self.create_timer(VIEWER_TIMESTEP, self.mujoco_sim.update_viewer)
+            self.create_timer(VIEWER_TIMESTEP, self._update_viewer)
 
     def _on_new_jt(self, msg: JointTrajectory):
         """update desired targets for sim"""
         point = msg.points[0]
-        self.target_pos = self._normalize(point.positions)
-        self.target_vel = self._normalize(point.velocities)
+        target_pos = self._normalize(point.positions)
+        target_vel = self._normalize(point.velocities)
+        target_effort = self._normalize(point.effort)
+        with self.lock:
+            self.target_pos = target_pos
+            self.target_vel = target_vel
+            self.target_effort = target_effort
 
-    def _apply_physics(self):
-        self.mujoco_sim.step_sim(self.target_pos, self.target_vel)
+    def _physics_loop(self):
+        """Step physics paced to the wall clock, so 1 s of sim time takes 1 s of real time"""
+        dt = self.mujoco_sim.model.opt.timestep
+        next_t = time.perf_counter()
+        while self.running and rclpy.ok():
+            with self.lock:
+                self.mujoco_sim.step_sim(self.target_pos, self.target_vel, self.target_effort)
+            next_t += dt
+            delay = next_t - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -MAX_LAG:
+                # resync instead of bursting through steps to catch up
+                self.get_logger().warn(
+                    f"physics fell {-delay:.3f}s behind real time; resyncing",
+                    throttle_duration_sec=5.0,
+                )
+                next_t = time.perf_counter()
+
+    def _update_viewer(self):
+        with self.lock:
+            self.mujoco_sim.update_viewer()
+
+    def stop(self):
+        self.running = False
+        self.physics_thread.join()
 
     def _publish_obs(self):
-        msg = StateObservationReduced()
-        msg.sim_time = Time(seconds=self.mujoco_sim.data.time).to_msg()
-        msg.joint_name = JOINT_LIST_COMPLETE
-        msg.joint_pos = self.normalize(self.mujoco_sim.data.qpos[7:])
-        msg.joint_vel = self.normalize(self.mujoco_sim.data.qvel[6:])
-
-        msg.ang_vel = self.normalize(self.mujoco_sim.get_pelvis_gyro())
-        quat = self.mujoco_sim.get_quat()
-        quat_inv = np.concat([-quat[:3], quat[3]])
-        msg.grav_vec = quaternion_rotation_matrix(quat_inv) @ np.array([0., 0., -1.])
-        msg.lin_vel = self.normalize(self.mujoco_sim.get_pelvis_local_linvel())
-        msg.lin_acc = self.normalize(self.mujoco_sim.get_pelvis_local_linaccel())
-
+        with self.lock:
+            msg = self._build_obs()
         self.obs_publisher.publish(msg)
+
+    def _build_obs(self) -> StateObservationReduced:
+        msg = StateObservationReduced()
+        msg.time = float(self.mujoco_sim.data.time)
+        msg.joint_name = JOINT_LIST_COMPLETE
+        msg.joint_pos = self.mujoco_sim.get_joint_pos().tolist()
+        msg.joint_vel = self.mujoco_sim.get_joint_vel().tolist()
+
+        msg.ang_vel = self.mujoco_sim.get_pelvis_gyro().tolist()
+        quat = self.mujoco_sim.get_quat()
+        quat_inv = np.concatenate([-quat[:3], quat[3:]])
+        msg.grav_vec = (quaternion_rotation_matrix(quat_inv) @ np.array([0., 0., -1.])).tolist()
+        msg.lin_vel = self.mujoco_sim.get_pelvis_local_linvel().tolist()
+        msg.lin_acc = self.mujoco_sim.get_pelvis_local_linaccel().tolist()
+        return msg
     # def _publish_joint_state(self):
     #     msg = JointState()
     #     msg.header.stamp = Time(seconds=self.mujoco_sim.data.time).to_msg()
@@ -136,5 +180,11 @@ class SimNode(Node):
 def main():
     rclpy.init()
     node = SimNode()
-    rclpy.spin(node)
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        node.stop()
+        node.destroy_node()
+        rclpy.try_shutdown()
