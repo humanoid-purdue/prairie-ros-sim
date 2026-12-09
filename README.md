@@ -31,10 +31,14 @@ colcon build --symlink-install
 source install/setup.bash
 ros2 launch prairie_control master_gzlink.launch.py use_joy:=false use_rviz:=false
 ```
+If you want to run the mujoco node instead of the master gazebo sim, swap the last ros2 command with this one:
+ros2 launch mujoco_sim mj_master.launch.py use_joy:=false
 
 Open [the browser desktop](http://localhost:6080/vnc.html?autoconnect=1&resize=remote)
 to see Gazebo and the keyboard input window. The robot spawns after a 15-second
-delay. Keep the keyboard input window focused while driving:
+delay. 
+- Running the Mujoco launch file will also display info at this same link
+Keep the keyboard input window focused while driving:
 
 | Key | Action |
 | --- | --- |
