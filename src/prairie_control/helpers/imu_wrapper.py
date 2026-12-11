@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Reads accelerometer and gyroscope data from a BMI08x IMU over I2C"""
 import numpy as np
 import sys
 import coinespy as cpy
@@ -16,11 +17,28 @@ from bmi_common import (
 import time
 
 def _s16(val: int) -> int:
+    """
+    Converts a raw unsigned 16-bit register value into a signed int
+
+    :param val: unsigned value from 0 to 65535
+    :return: signed value from -32768 to 32767
+    """
     return val - 65536 if (val & 0x8000) else val
 
 
 class imu_wrapper:
+    """
+    Wraps a BMI08x IMU on the first I2C bus and reads acceleration and angular velocity from it
+    """
+
     def __init__(self):
+        """
+        Connects to the IMU, powers up both sensors and sets them to 200 Hz
+
+        Also works out the accelerometer range in g and the gyro range in degrees per second
+        from the register values, since those are needed to convert raw readings.
+        Exits if no I2C bus is found, and keeps retrying the gyro config every 0.5 s until it works
+        """
         try:
             i2c_bus = list(cpy.I2CBus)[0]
         except Exception:
@@ -59,6 +77,11 @@ class imu_wrapper:
         self.gyro_dps = gyro_dps_map.get(gyro_range_reg & 0x07, 250)
 
     def read_accel_gyro(self):
+        """
+        Reads one sample from the accelerometer and gyroscope
+
+        :return: Tuple of (3,) linear acceleration in m/s^2 and (3,) angular velocity in rad/s
+        """
         # Read accel (little-endian: LSB, MSB)
         ab = self.imu.read(SensorType.ACCEL, self.imu.ACCEL_DATA_ADDR, self.imu.ACCEL_DATA_REG_LEN)
         ax_lsb = _s16((ab[1] << 8) | ab[0])
