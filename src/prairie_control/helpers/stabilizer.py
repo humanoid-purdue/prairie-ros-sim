@@ -1,3 +1,11 @@
+"""
+Keep the robot balanced while it stands still.
+
+The Stabilizer loads a MuJoCo copy of the robot, sets it to match the real joint
+readings, and works out how much extra torque each joint needs to keep the
+center of mass (COM) above the feet. It assumes the left foot is flat on the floor.
+"""
+
 import mujoco as mj
 from scipy.spatial.transform import Rotation
 import os
@@ -18,6 +26,13 @@ class Stabilizer:
     """
 
     def __init__(self):
+        """
+        Load the robot model and look up the foot IDs used for balancing.
+
+        The model is loaded from "src/prairie_control/urdf/nemo5.xml". This path is
+        relative to the folder the program is started from, so start it from the
+        workspace root.
+        """
         self.model = mj.MjModel.from_xml_path("src/prairie_control/urdf/nemo5.xml")
         self.data = mj.MjData(self.model)
 

@@ -1,9 +1,17 @@
+"""Read stick and button input from a USB Xbox controller."""
+
 import pygame
 from dataclasses import dataclass
 from typing import Tuple, Optional
 
 @dataclass
 class StickState:
+    """
+    Position of one thumbstick.
+
+    Both values go from -1 to 1. Right is +x and up is +y.
+    """
+
     x: float = 0.0
     y: float = 0.0
 
@@ -30,6 +38,14 @@ class XboxController:
     }
 
     def __init__(self, joystick_id: int = 0, deadzone: float = 0.1):
+        """
+        Connect to a controller and set both states to 0.
+
+        :param joystick_id: Which connected controller to use. 0 is the first one.
+        :param deadzone: Stick values smaller than this are treated as 0, so a stick
+            that rests slightly off center does not move the robot.
+        :raises RuntimeError: If no controller is connected at joystick_id.
+        """
         self.deadzone = float(deadzone)
         if not pygame.get_init():
             pygame.init()
@@ -46,6 +62,14 @@ class XboxController:
         self._axis_map = self._detect_axis_layout()
 
     def _detect_axis_layout(self):
+        """
+        Choose which axis numbers to read for each stick.
+
+        With 4 or more axes, axes 0 to 3 are left x, left y, right x, right y.
+        With fewer than 4, the right stick reads the same axes as the left stick.
+
+        :return: Dict mapping "lx", "ly", "rx", "ry" to pygame axis numbers.
+        """
         axes = self.js.get_numaxes()
         # Common layouts:
         #  - 6 axes: 0=Lx,1=Ly,2=LT,3=Rx,4=Ry,5=RT (Xbox One)
@@ -58,6 +82,15 @@ class XboxController:
             return {"lx": 0, "ly": 1, "rx": 0, "ry": 1}
 
     def _apply_deadzone(self, v: float) -> float:
+        """
+        Set small stick values to 0 and keep the rest between -1 and 1.
+
+        Values outside the deadzone are not rescaled, so the output jumps from 0
+        straight to the deadzone value.
+
+        :param v: Raw axis value from pygame.
+        :return: 0 if abs(v) is below the deadzone, otherwise v limited to [-1, 1].
+        """
         return 0.0 if abs(v) < self.deadzone else float(max(-1.0, min(1.0, v)))
 
     def update(self):
@@ -77,16 +110,29 @@ class XboxController:
 
     @property
     def left_stick(self) -> Tuple[float, float]:
+        """Left stick position as (x, y), each from -1 to 1. Call update() first."""
         return (self.left.x, self.left.y)
 
     @property
     def right_stick(self) -> Tuple[float, float]:
+        """Right stick position as (x, y), each from -1 to 1. Call update() first."""
         return (self.right.x, self.right.y)
 
     def get_state1(self) -> Optional[int]:
+        """
+        Return the mode picked with the A and B buttons.
+
+        :return: 0 after A was last released, 1 after B. Starts at 0.
+        """
         return self.state1
 
     def get_state2(self) -> Optional[int]:
+        """
+        Return the mode picked with the X, Y, LB, and RB buttons.
+
+        :return: 0 for X, 1 for Y, 2 for LB, 3 for RB, based on the last button
+            released. Starts at 0.
+        """
         return self.state2
 
     def get_state(self) -> Tuple[Optional[int], Optional[int]]:
@@ -94,6 +140,7 @@ class XboxController:
         return (self.state1, self.state2)
 
     def close(self):  # optional cleanup
+        """Release the controller. Any error while closing is ignored."""
         try:
             self.js.quit()
         except Exception:
